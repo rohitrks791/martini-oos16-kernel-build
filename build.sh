@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+work=$(mktemp -d)
+tree="$work/tree"
+source_dir="$tree/kernel/msm-5.4"
+output_dir="$work/out"
+toolchain="$work/toolchain"
+mkdir -p "$source_dir" "$output_dir" "$toolchain"
+
+extract_revision() {
+    local repo=$1 revision=$2 destination=$3
+    curl --fail --silent --show-error --location --retry 3 \
+        "https://codeload.github.com/$repo/tar.gz/$revision" \
+        | tar -xz --strip-components=1 -C "$destination"
+}
+
+extract_revision Chippa-a/android_kernel_oneplus_sm8350 \
+    98c60a7afaccfffefb374ef893b26f798cba5ac4 "$source_dir"
+
+mkdir -p "$work/modules"
+extract_revision Chippa-a/android_kernel_modules_and_devicetree_oneplus_sm8350 \
+    e3cc26dc419f68b00fba30a04bb67864d8baecae "$work/modules"
+mv "$work/modules/vendor" "$work/modules/device" "$tree/"
+cp -a "$work/modules/kernel/msm-5.4/techpack/." "$source_dir/techpack/"
+
+mkdir -p "$work/ksu-next"
+extract_revision KernelSU-Next/KernelSU-Next \
+    e5f5ec998de88b9fc43c62cff8f7ae12d3f4800a "$work/ksu-next"
+mv "$work/ksu-next/kernel" "$source_dir/drivers/kernelsu"
+mv "$work/ksu-next/uapi" "$source_dir/drivers/uapi"
+printf '\nsource "drivers/kernelsu/Kconfig"\n' >> "$source_dir/drivers/Kconfig"
+printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> "$source_dir/drivers/Makefile"
+
+python3 - "$source_dir/drivers/kernelsu/Kbuild" <<'PY'
+from pathlib import Path
+import sys
+
+kbuild = Path(sys.argv[1])
+text = kbuild.read_text()
+start = text.index('ifneq ($(shell grep -q "atomic_t filter_count;"')
+end = text.index('# security/selinux backports', start)
+kbuild.write_text(text[:start] + '# Keep the stock 5.4 seccomp layout and put_seccomp_filter API.\n\n' + text[end:])
+PY
+
+clang_archive="$work/clang-r383902b1.tar.gz"
+curl --fail --silent --show-error --location --retry 3 -o "$clang_archive" \
+    'https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/tags/android-11.0.0_r48/clang-r383902b1.tar.gz'
+printf '%s  %s\n' 0c4921d4ebb0c02c907e5a8242bdba8ec6b7eecd8134bd9eedb2c041c787c6a5 "$clang_archive" | sha256sum -c -
+tar -xzf "$clang_archive" -C "$toolchain" bin lib64
+export PATH="$toolchain/bin:$PATH"
+clang --version
+
+cp "$repo_dir/kernel.config" "$output_dir/.config"
+"$source_dir/scripts/config" --file "$output_dir/.config" --enable KSU \
+    --enable KSU_SYSCALL_TABLE_HOOK --disable KSU_KPROBES_HOOK --disable KSU_MANUAL_HOOK
+args=(-C "$source_dir" O="$output_dir" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+    CROSS_COMPILE=aarch64-linux-gnu- LOCALVERSION=-g98c60a7afacc-ksunext-test \
+    KSU_VERSION_OVERRIDE=33327 KSU_VERSION_TAG_OVERRIDE=legacy-e5f5ec9)
+make "${args[@]}" olddefconfig
+grep -x 'CONFIG_KSU=y' "$output_dir/.config"
+grep -x 'CONFIG_KSU_SYSCALL_TABLE_HOOK=y' "$output_dir/.config"
+make -j4 "${args[@]}" scripts
+mkdir -p "$output_dir/security/selinux"
+"$output_dir/scripts/selinux/genheaders/genheaders" \
+    "$output_dir/security/selinux/flask.h" "$output_dir/security/selinux/av_permissions.h"
+make -j4 "${args[@]}" Image
+mkdir -p "$repo_dir/artifacts"
+cp "$output_dir/arch/arm64/boot/Image" "$output_dir/Module.symvers" "$output_dir/System.map" \
+    "$repo_dir/artifacts/"
+cp "$output_dir/.config" "$repo_dir/artifacts/resolved.config"
+(cd "$repo_dir/artifacts" && sha256sum Image Module.symvers System.map resolved.config > SHA256SUMS)

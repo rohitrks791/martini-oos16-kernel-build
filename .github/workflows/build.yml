@@ -1,0 +1,30 @@
+name: Build Chippa OOS kernel
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install kernel build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison flex cpio libssl-dev libelf-dev libtinfo5 binutils-aarch64-linux-gnu dwarves
+      - name: Build ARM64 kernel
+        shell: bash
+        run: bash build.sh 2>&1 | tee build.log
+      - name: Upload kernel and verification inputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: martini-oos16.0.5.1002-ksunext-kernel
+          path: artifacts/
+          if-no-files-found: error
+      - name: Upload build log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-build-log
+          path: build.log
