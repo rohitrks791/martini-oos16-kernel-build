@@ -84,15 +84,14 @@ extern int ksu_handle_execveat_ksud(int *fd, struct filename **filename,
 #endif
 
 """ + anchor)
-start = text.index(anchor)
-anchor = "\tif (IS_ERR(filename))\n\t\treturn PTR_ERR(filename);"
-pos = text.index(anchor, start) + len(anchor)
-text = text[:pos] + """
-
-#ifdef CONFIG_KSU
-	ksu_handle_execveat_ksud(&fd, &filename, &argv, &envp, &flags);
+anchor = "\treturn __do_execve_file(fd, filename, argv, envp, flags, NULL);"
+assert text.count(anchor) == 1
+hook = """#ifdef CONFIG_KSU
+	if (!IS_ERR_OR_NULL(filename))
+		ksu_handle_execveat_ksud(&fd, &filename, &argv, &envp, &flags);
 #endif
-""" + text[pos:]
+"""
+text = text.replace(anchor, hook + anchor)
 exec_file.write_text(text)
 
 add_before("fs/read_write.c", "SYSCALL_DEFINE3(read, unsigned int, fd,",
@@ -100,8 +99,8 @@ add_before("fs/read_write.c", "SYSCALL_DEFINE3(read, unsigned int, fd,",
 add_before("fs/read_write.c", "\treturn ksys_read(fd, buf, count);",
            "#ifdef CONFIG_KSU\n\tksu_handle_sys_read(fd);\n#endif\n")
 
-add_before("fs/stat.c", "SYSCALL_DEFINE2(newfstat, unsigned int, fd,",
-           "#ifdef CONFIG_KSU\nextern void ksu_handle_newfstat_ret(unsigned int *fd, struct stat __user **statbuf);\n#endif\n\n")
+add_before("fs/stat.c", "\nSYSCALL_DEFINE2(newfstat, unsigned int, fd,",
+           "\n#ifdef CONFIG_KSU\nextern void ksu_handle_newfstat_ret(unsigned int *fd, struct stat __user **statbuf);\n#endif\n\n")
 stat = source / "fs/stat.c"
 text = stat.read_text()
 anchor = "\t\terror = cp_new_stat(&stat, statbuf);"
