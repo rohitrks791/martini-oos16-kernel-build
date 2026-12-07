@@ -67,6 +67,14 @@ reboot.write_text(text.replace(anchor, hook + anchor))
 
 source = Path(sys.argv[3])
 
+table = source / "drivers/kernelsu/hook/syscall_table_hook.c"
+text = table.read_text()
+old = "(int)PT_REGS_SYSCALL_PARM4(regs) == 0"
+assert text.count(old) == 1
+# execveat(fd, path, argv, envp, flags): flags is the fifth argument.
+table.write_text(text.replace(old, "(int)PT_REGS_PARM5(regs) == 0"))
+
+
 def add_before(path, anchor, code):
     file = source / path
     text = file.read_text()
@@ -129,7 +137,7 @@ cp "$repo_dir/kernel.config" "$output_dir/.config"
 "$source_dir/scripts/config" --file "$output_dir/.config" --enable KSU \
     --enable KSU_SYSCALL_TABLE_HOOK --disable KSU_KPROBES_HOOK --disable KSU_MANUAL_HOOK
 args=(-C "$source_dir" O="$output_dir" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
-    CROSS_COMPILE=aarch64-linux-gnu- LOCALVERSION=-g98c60a7afacc-ksunext-test-v3 \
+    CROSS_COMPILE=aarch64-linux-gnu- LOCALVERSION=-g98c60a7afacc-ksunext-test-v4 \
     KSU_VERSION_OVERRIDE=33327 KSU_VERSION_TAG_OVERRIDE=legacy-e5f5ec9)
 make "${args[@]}" olddefconfig
 grep -x 'CONFIG_KSU=y' "$output_dir/.config"
