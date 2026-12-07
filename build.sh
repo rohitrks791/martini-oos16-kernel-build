@@ -65,6 +65,8 @@ make -j4 "${args[@]}" scripts
 mkdir -p "$output_dir/security/selinux"
 "$output_dir/scripts/selinux/genheaders/genheaders" \
     "$output_dir/security/selinux/flask.h" "$output_dir/security/selinux/av_permissions.h"
+# Apply KernelSU Next compatibility changes before parallel compilation of fs/.
+make -j4 "${args[@]}" drivers/kernelsu/
 make -j4 "${args[@]}" Image
 mkdir -p "$repo_dir/artifacts"
 cp "$output_dir/arch/arm64/boot/Image" "$output_dir/Module.symvers" "$output_dir/System.map" \
