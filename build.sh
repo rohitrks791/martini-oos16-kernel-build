@@ -33,7 +33,7 @@ mv "$work/ksu-next/uapi" "$source_dir/drivers/uapi"
 printf '\nsource "drivers/kernelsu/Kconfig"\n' >> "$source_dir/drivers/Kconfig"
 printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> "$source_dir/drivers/Makefile"
 
-python3 - "$source_dir/drivers/kernelsu/Kbuild" "$source_dir/kernel/reboot.c" <<'PY'
+python3 - "$source_dir/drivers/kernelsu/Kbuild" "$source_dir/kernel/reboot.c" "$source_dir" <<'PY'
 from pathlib import Path
 import sys
 
@@ -65,6 +65,57 @@ hook = """#ifdef CONFIG_KSU
 """
 reboot.write_text(text.replace(anchor, hook + anchor))
 
+source = Path(sys.argv[3])
+
+def add_before(path, anchor, code):
+    file = source / path
+    text = file.read_text()
+    assert text.count(anchor) == 1, (path, anchor)
+    file.write_text(text.replace(anchor, code + anchor))
+
+exec_file = source / "fs/exec.c"
+text = exec_file.read_text()
+anchor = "static int do_execveat_common("
+assert text.count(anchor) == 1
+text = text.replace(anchor, """#ifdef CONFIG_KSU
+extern int ksu_handle_execveat_ksud(int *fd, struct filename **filename,
+                                    struct user_arg_ptr *argv,
+                                    struct user_arg_ptr *envp, int *flags);
+#endif
+
+""" + anchor)
+start = text.index(anchor)
+anchor = "\tif (IS_ERR(filename))\n\t\treturn PTR_ERR(filename);"
+pos = text.index(anchor, start) + len(anchor)
+text = text[:pos] + """
+
+#ifdef CONFIG_KSU
+	ksu_handle_execveat_ksud(&fd, &filename, &argv, &envp, &flags);
+#endif
+""" + text[pos:]
+exec_file.write_text(text)
+
+add_before("fs/read_write.c", "SYSCALL_DEFINE3(read, unsigned int, fd,",
+           "#ifdef CONFIG_KSU\nextern void ksu_handle_sys_read(unsigned int fd);\n#endif\n\n")
+add_before("fs/read_write.c", "\treturn ksys_read(fd, buf, count);",
+           "#ifdef CONFIG_KSU\n\tksu_handle_sys_read(fd);\n#endif\n")
+
+add_before("fs/stat.c", "SYSCALL_DEFINE2(newfstat, unsigned int, fd,",
+           "#ifdef CONFIG_KSU\nextern void ksu_handle_newfstat_ret(unsigned int *fd, struct stat __user **statbuf);\n#endif\n\n")
+stat = source / "fs/stat.c"
+text = stat.read_text()
+anchor = "\t\terror = cp_new_stat(&stat, statbuf);"
+pos = text.index(anchor, text.index("SYSCALL_DEFINE2(newfstat,")) + len(anchor)
+text = text[:pos] + """
+
+#ifdef CONFIG_KSU
+	if (!error)
+		ksu_handle_newfstat_ret(&fd, &statbuf);
+#endif
+""" + text[pos:]
+stat.write_text(text)
+
+
 PY
 
 clang_archive="$work/clang-r383902b1.tar.gz"
@@ -79,7 +130,7 @@ cp "$repo_dir/kernel.config" "$output_dir/.config"
 "$source_dir/scripts/config" --file "$output_dir/.config" --enable KSU \
     --enable KSU_SYSCALL_TABLE_HOOK --disable KSU_KPROBES_HOOK --disable KSU_MANUAL_HOOK
 args=(-C "$source_dir" O="$output_dir" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
-    CROSS_COMPILE=aarch64-linux-gnu- LOCALVERSION=-g98c60a7afacc-ksunext-test-v2 \
+    CROSS_COMPILE=aarch64-linux-gnu- LOCALVERSION=-g98c60a7afacc-ksunext-test-v3 \
     KSU_VERSION_OVERRIDE=33327 KSU_VERSION_TAG_OVERRIDE=legacy-e5f5ec9)
 make "${args[@]}" olddefconfig
 grep -x 'CONFIG_KSU=y' "$output_dir/.config"
