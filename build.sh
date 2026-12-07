@@ -47,8 +47,8 @@ PY
 clang_archive="$work/clang-r383902b1.tar.gz"
 curl --fail --silent --show-error --location --retry 3 -o "$clang_archive" \
     'https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/tags/android-11.0.0_r48/clang-r383902b1.tar.gz'
-printf '%s  %s\n' 0c4921d4ebb0c02c907e5a8242bdba8ec6b7eecd8134bd9eedb2c041c787c6a5 "$clang_archive" | sha256sum -c -
 tar -xzf "$clang_archive" -C "$toolchain" bin lib64
+(cd "$toolchain" && sha256sum -c "$repo_dir/toolchain.sha256")
 export PATH="$toolchain/bin:$PATH"
 clang --version
 
