@@ -67,14 +67,6 @@ reboot.write_text(text.replace(anchor, hook + anchor))
 
 source = Path(sys.argv[3])
 
-table = source / "drivers/kernelsu/hook/syscall_table_hook.c"
-text = table.read_text()
-old = "(int)PT_REGS_SYSCALL_PARM4(regs) == 0"
-assert text.count(old) == 1
-# execveat(fd, path, argv, envp, flags): flags is the fifth argument.
-table.write_text(text.replace(old, "(int)PT_REGS_PARM5(regs) == 0"))
-
-
 def add_before(path, anchor, code):
     file = source / path
     text = file.read_text()
@@ -86,6 +78,8 @@ text = exec_file.read_text()
 anchor = "static int do_execveat_common("
 assert text.count(anchor) == 1
 text = text.replace(anchor, """#ifdef CONFIG_KSU
+extern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename,
+                                        void *argv, void *envp, int *flags);
 extern int ksu_handle_execveat_ksud(int *fd, struct filename **filename,
                                     struct user_arg_ptr *argv,
                                     struct user_arg_ptr *envp, int *flags);
@@ -95,8 +89,10 @@ extern int ksu_handle_execveat_ksud(int *fd, struct filename **filename,
 anchor = "\treturn __do_execve_file(fd, filename, argv, envp, flags, NULL);"
 assert text.count(anchor) == 1
 hook = """#ifdef CONFIG_KSU
-	if (!IS_ERR_OR_NULL(filename))
+	if (!IS_ERR_OR_NULL(filename)) {
 		ksu_handle_execveat_ksud(&fd, &filename, &argv, &envp, &flags);
+		ksu_handle_execveat_sucompat(&fd, &filename, NULL, NULL, &flags);
+	}
 #endif
 """
 text = text.replace(anchor, hook + anchor)
@@ -122,6 +118,40 @@ text = text[:pos] + """
 """ + text[pos:]
 stat.write_text(text)
 
+add_before("fs/open.c", "long do_faccessat(int dfd,",
+           "#ifdef CONFIG_KSU\nextern int ksu_handle_faccessat(int *dfd, const char __user **filename, int *mode, int *flags);\n#endif\n\n")
+for call, args in [("do_faccessat(dfd, filename, mode)", "&dfd"), ("do_faccessat(AT_FDCWD, filename, mode)", "NULL")]:
+    add_before("fs/open.c", "\treturn " + call + ";",
+               f"#ifdef CONFIG_KSU\n\tksu_handle_faccessat({args}, &filename, &mode, NULL);\n#endif\n")
+
+add_before("fs/stat.c", "#if !defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_SYS_NEWFSTATAT)\nSYSCALL_DEFINE4(newfstatat,",
+           "#ifdef CONFIG_KSU\nextern int ksu_handle_stat(int *dfd, const char __user **filename, int *flags);\n#endif\n\n")
+stat = source / "fs/stat.c"
+text = stat.read_text()
+anchor = "\terror = vfs_fstatat(dfd, filename, &stat, flag);"
+assert text.count(anchor) >= 1
+hook = "#ifdef CONFIG_KSU\n\tksu_handle_stat(NULL, &filename, &flag);\n#endif\n"
+stat.write_text(text.replace(anchor, hook + anchor))
+
+# Keep the signed Manager's allowlist and root-profile failure checks in force.
+sucompat = source / "drivers/kernelsu/feature/sucompat.c"
+text = sucompat.read_text()
+old = """	memcpy((void *)filename->name, ksud_path, sizeof(ksud_path));
+
+	escape_with_root_profile();
+	ksu_sulog_emit_pending(pending_root, 0, GFP_KERNEL);"""
+new = """	int ret = escape_with_root_profile();
+	if (!ret) {
+		if (READ_ONCE(ksu_ksud_present))
+			memcpy((void *)filename->name, ksud_path, sizeof(ksud_path));
+		else
+			strcpy((void *)filename->name, "/system/bin/sh");
+	}
+	ksu_sulog_emit_pending(pending_root, ret, GFP_KERNEL);"""
+assert text.count(old) == 1
+sucompat.write_text(text.replace(old, new))
+
+
 
 PY
 
@@ -135,13 +165,13 @@ clang --version
 
 cp "$repo_dir/kernel.config" "$output_dir/.config"
 "$source_dir/scripts/config" --file "$output_dir/.config" --enable KSU \
-    --enable KSU_SYSCALL_TABLE_HOOK --disable KSU_KPROBES_HOOK --disable KSU_MANUAL_HOOK
+    --enable KSU_MANUAL_HOOK --disable KSU_KPROBES_HOOK --disable KSU_SYSCALL_TABLE_HOOK
 args=(-C "$source_dir" O="$output_dir" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
-    CROSS_COMPILE=aarch64-linux-gnu- LOCALVERSION=-g98c60a7afacc-ksunext-test-v4 \
+    CROSS_COMPILE=aarch64-linux-gnu- LOCALVERSION=-g98c60a7afacc-ksunext-test-v5 \
     KSU_VERSION_OVERRIDE=33327 KSU_VERSION_TAG_OVERRIDE=legacy-e5f5ec9)
 make "${args[@]}" olddefconfig
 grep -x 'CONFIG_KSU=y' "$output_dir/.config"
-grep -x 'CONFIG_KSU_SYSCALL_TABLE_HOOK=y' "$output_dir/.config"
+grep -x 'CONFIG_KSU_MANUAL_HOOK=y' "$output_dir/.config"
 make -j4 "${args[@]}" scripts
 mkdir -p "$output_dir/security/selinux"
 "$output_dir/scripts/selinux/genheaders/genheaders" \
