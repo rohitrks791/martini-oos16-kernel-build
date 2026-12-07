@@ -33,7 +33,7 @@ mv "$work/ksu-next/uapi" "$source_dir/drivers/uapi"
 printf '\nsource "drivers/kernelsu/Kconfig"\n' >> "$source_dir/drivers/Kconfig"
 printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> "$source_dir/drivers/Makefile"
 
-python3 - "$source_dir/drivers/kernelsu/Kbuild" <<'PY'
+python3 - "$source_dir/drivers/kernelsu/Kbuild" "$source_dir/kernel/reboot.c" <<'PY'
 from pathlib import Path
 import sys
 
@@ -42,6 +42,29 @@ text = kbuild.read_text()
 start = text.index('ifneq ($(shell grep -q "atomic_t filter_count;"')
 end = text.index('# security/selinux backports', start)
 kbuild.write_text(text[:start] + '# Keep the stock 5.4 seccomp layout and put_seccomp_filter API.\n\n' + text[end:])
+
+# This legacy syscall-table mode links the supercall handler but does not
+# register the reboot kprobe. Connect the handler to the built-in syscall.
+reboot = Path(sys.argv[2])
+text = reboot.read_text()
+anchor = "SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,"
+assert text.count(anchor) == 1
+declaration = """#ifdef CONFIG_KSU
+extern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd,
+                                void __user **arg);
+#endif
+
+"""
+text = text.replace(anchor, declaration + anchor)
+anchor = "\t/* We only trust the superuser with rebooting the system. */"
+assert text.count(anchor) == 1
+hook = """#ifdef CONFIG_KSU
+	ksu_handle_sys_reboot(magic1, magic2, cmd, &arg);
+#endif
+
+"""
+reboot.write_text(text.replace(anchor, hook + anchor))
+
 PY
 
 clang_archive="$work/clang-r383902b1.tar.gz"
@@ -56,7 +79,7 @@ cp "$repo_dir/kernel.config" "$output_dir/.config"
 "$source_dir/scripts/config" --file "$output_dir/.config" --enable KSU \
     --enable KSU_SYSCALL_TABLE_HOOK --disable KSU_KPROBES_HOOK --disable KSU_MANUAL_HOOK
 args=(-C "$source_dir" O="$output_dir" ARCH=arm64 LLVM=1 LLVM_IAS=1 \
-    CROSS_COMPILE=aarch64-linux-gnu- LOCALVERSION=-g98c60a7afacc-ksunext-test \
+    CROSS_COMPILE=aarch64-linux-gnu- LOCALVERSION=-g98c60a7afacc-ksunext-test-v2 \
     KSU_VERSION_OVERRIDE=33327 KSU_VERSION_TAG_OVERRIDE=legacy-e5f5ec9)
 make "${args[@]}" olddefconfig
 grep -x 'CONFIG_KSU=y' "$output_dir/.config"
